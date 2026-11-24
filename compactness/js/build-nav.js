@@ -133,3 +133,5 @@ function activateMenuButton() {
    
     });
 }
+
+buildNav();

@@ -1,0 +1,65 @@
+html {
+  background-color: #fffdfc;
+}
+
+img {
+	border-radius: 10px;
+}
+
+h2,
+p,
+img
+{
+  border: 7px double transparent;
+  border-radius: 10px;
+}
+
+
+
+.readaloud-hover {
+  border: 7px double rgba(66, 29, 2, 0.4); /* 40% opacity */
+  border-radius: 10px;
+  cursor: pointer;
+}
+
+.readaloud-active
+{
+  border: 7px double rgb(66, 29, 2); /*#BE6A2C*/
+  border-radius: 10px;
+  transition: border 1000ms ease;
+}
+
+button#readaloud {
+  position: fixed;
+  top: 15px;
+  right: 15px;
+  z-index: 100;
+
+  display: inline-flex;
+  align-items: center;
+  padding: .5rem 1.5rem;
+  font-family: Quicksand, sans-serif;
+	font-size:   15px;
+  font-weight: bold;
+  color: #421d02 ;
+  background: #f2e0d3;
+  border: none;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+button#readaloud .audio-icon {
+  /* position: relative; */
+}
+
+
+button#readaloud .label {
+  padding: 5px;
+}
+
+button#readaloud:hover {
+  color: #f2e0d3 ;
+  background: #421d02;
+  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.3);
+}
+
