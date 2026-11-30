@@ -2,7 +2,6 @@ class ReadAloud {
   static ACTIVE_CLASS = "readaloud-active";
   static HOVER_CLASS = "readaloud-hover";
 
-  // Each reader returns { text, element } or null to skip the node
   static readers = {
     img(node) {
       return { text: ReadAloud.clean(node.getAttribute("alt")), element: node };
@@ -23,14 +22,15 @@ class ReadAloud {
   };
 
   static clean(s) {
-    return (s ?? "").replace(/\s+/g, " ").replace("…","").trim();
+    return (s ?? "").replace(/\s+/g, " ").replace("…", "").trim();
   }
 
-  #queue = null; // the iterator the loop pulls from
+  #queue = null;
   #running = false;
   #hovered = null;
-  #utterance = null; // keeps a reference so Chrome doesn't garbage-collect it mid-speech
-  #cancelCurrent = null; // resolves the promise of the utterance being spoken
+  #utterance = null; 
+  #cancelCurrent = null;
+  #resumeWaiter = null; 
 
   constructor({
     root = document.querySelector("#reading-content"),
@@ -38,7 +38,7 @@ class ReadAloud {
   } = {}) {
     this.root = root;
     this.button = button;
-    this.muted = false; // paused state
+    this.muted = false;
 
     this.button.onclick = () => this.toggleMute();
     this.#attachListeners();
@@ -52,8 +52,6 @@ class ReadAloud {
     this.#queue = this.#items(from);
 
     if (this.#running) {
-      // Loop is already going: it pulls from the new queue once
-      // the current utterance is interrupted
       this.#interrupt();
       return;
     }
@@ -66,12 +64,24 @@ class ReadAloud {
       while (!(next = this.#queue.next()).done) {
         const { text, element } = next.value;
         this.#highlight(element);
-        await this.#speak(text);
+
+        let finished = false;
+        while (!finished) {
+          const reason = await this.#speak(text);
+          if (reason === "paused") {
+            const wake = await this.#waitForResume();
+            if (wake === "skip") finished = true; // user jumped elsewhere while paused
+          } else {
+            finished = true; // "done" or "skipped"
+          }
+        }
+
         this.#unhighlight(element);
       }
     } finally {
       this.#running = false;
       this.muted = false; // don't carry a paused state past the end
+      this.#resumeWaiter = null;
       this.#setHover(null);
       this.root
         .querySelectorAll("." + ReadAloud.ACTIVE_CLASS)
@@ -87,15 +97,16 @@ class ReadAloud {
   }
 
   mute() {
-    speechSynthesis.pause();
     this.muted = true;
+    speechSynthesis.cancel();
+    this.#cancelCurrent?.("paused"); 
     this.#renderButton();
   }
 
   unmute() {
-    speechSynthesis.resume();
     this.muted = false;
     this.#renderButton();
+    this.#resumeWaiter?.("resume");
   }
 
   // ---- text extraction ----
@@ -105,18 +116,15 @@ class ReadAloud {
     return ReadAloud.readers[node.tagName.toLowerCase()] ?? null; // null = "other" element
   }
 
-  // Raw reader result: { text, element } with the element as the reader saw it
   #readRaw(node) {
     const result = this.#readerFor(node)?.(node);
     return result?.text ? result : null;
   }
 
-  // Readability is decided on the raw result, so target resolution can't recurse
   #isReadable(node) {
     return !!this.#readRaw(node);
   }
 
-  // What the walker yields: the element is resolved to the same target hover and click use
   #readNode(node) {
     const item = this.#readRaw(node);
     if (!item) return null;
@@ -126,7 +134,6 @@ class ReadAloud {
     };
   }
 
-  // Nearest element (starting at el, walking up) that is, or directly owns, something readable
   #hasReadableParent(el) {
     for (let node = el; node && node !== this.root; node = node.parentElement) {
       if ([node, ...node.childNodes].some((n) => this.#isReadable(n)))
@@ -135,7 +142,6 @@ class ReadAloud {
     return null;
   }
 
-  // Yields { text, element }, skipping items that come before `from`
   *#items(from = null) {
     let started = !from;
 
@@ -169,12 +175,11 @@ class ReadAloud {
 
   // ---- speech ----
 
+  // Resolves with "done" (natural end or error), "paused", or "skipped".
   #speak(text) {
     return new Promise((resolve) => {
       const utterance = new SpeechSynthesisUtterance(text);
-      // Each utterance resolves only its own promise, so a late event
-      // from a cancelled utterance can't affect the next one
-      utterance.onend = utterance.onerror = resolve;
+      utterance.onend = utterance.onerror = () => resolve("done");
 
       this.#utterance = utterance;
       this.#cancelCurrent = resolve;
@@ -182,11 +187,23 @@ class ReadAloud {
     });
   }
 
-  // Cut off the current utterance; the loop's await resolves and it pulls from the new queue
+  #waitForResume() {
+    return new Promise((resolve) => {
+      this.#resumeWaiter = (reason) => {
+        this.#resumeWaiter = null;
+        resolve(reason);
+      };
+    });
+  }
+
   #interrupt() {
     speechSynthesis.cancel();
-    speechSynthesis.resume(); // some browsers stay paused after cancel
-    this.#cancelCurrent?.();
+    this.#cancelCurrent?.("skipped");
+    if (this.muted) {
+      this.muted = false;
+      this.#renderButton();
+      this.#resumeWaiter?.("skip");
+    }
   }
 
   // ---- DOM state ----
@@ -200,7 +217,7 @@ class ReadAloud {
   }
 
   #setHover(el) {
-    if (el === this.#hovered) return; // moving between a p and its em/math: no change
+    if (el === this.#hovered) return;
     this.#hovered?.classList.remove(ReadAloud.HOVER_CLASS);
     el?.classList.add(ReadAloud.HOVER_CLASS);
     this.#hovered = el;
@@ -220,8 +237,6 @@ class ReadAloud {
 
   // ---- hover and click ----
 
-  // The one definition of "what element does this belong to",
-  // shared by highlighting, hover and click
   #getTarget(el) {
     const img = el.closest("img");
     if (img) return img;
@@ -230,7 +245,6 @@ class ReadAloud {
     const p = el.closest("p");
     if (p) return p;
 
-    // Everything else (h2, etc.): nearest readable element, never a cell
     const hit = this.#hasReadableParent(el);
     return hit && hit.tagName !== "TD" ? hit : null;
   }
@@ -249,11 +263,10 @@ class ReadAloud {
       const target = this.#getTarget(e.target);
       if (!target) return;
 
-      if (this.muted) this.unmute();
       this.start(target);
     });
   }
 }
 
-// ---- usage ----
+// ---- create the reader ----
 const reader = new ReadAloud();
