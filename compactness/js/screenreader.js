@@ -28,9 +28,10 @@ class ReadAloud {
   #queue = null;
   #running = false;
   #hovered = null;
-  #utterance = null; 
+  #current = null; // element currently being read
+  #utterance = null;
   #cancelCurrent = null;
-  #resumeWaiter = null; 
+  #resumeWaiter = null;
 
   constructor({
     root = document.querySelector("#reading-content"),
@@ -63,29 +64,26 @@ class ReadAloud {
       let next;
       while (!(next = this.#queue.next()).done) {
         const { text, element } = next.value;
+        this.#current = element;
         this.#highlight(element);
 
+        // Re-speak the same item after a pause, until it finishes or is skipped
         let finished = false;
         while (!finished) {
           const reason = await this.#speak(text);
-          if (reason === "paused") {
-            const wake = await this.#waitForResume();
-            if (wake === "skip") finished = true; // user jumped elsewhere while paused
-          } else {
-            finished = true; // "done" or "skipped"
-          }
+          if (reason === "paused") await this.#waitForResume();
+          else finished = true; // "done" or "skipped"
         }
 
         this.#unhighlight(element);
+        this.#current = null;
       }
     } finally {
       this.#running = false;
       this.muted = false; // don't carry a paused state past the end
       this.#resumeWaiter = null;
-      this.#setHover(null);
-      this.root
-        .querySelectorAll("." + ReadAloud.ACTIVE_CLASS)
-        .forEach((el) => el.classList.remove(ReadAloud.ACTIVE_CLASS));
+      this.#current = null;
+      this.#clearHighlights();
       this.#renderButton();
     }
   }
@@ -99,14 +97,16 @@ class ReadAloud {
   mute() {
     this.muted = true;
     speechSynthesis.cancel();
-    this.#cancelCurrent?.("paused"); 
+    this.#cancelCurrent?.("paused");
+    this.#clearHighlights();
     this.#renderButton();
   }
 
   unmute() {
     this.muted = false;
+    if (this.#current) this.#highlight(this.#current);
     this.#renderButton();
-    this.#resumeWaiter?.("resume");
+    this.#resumeWaiter?.(); // wakes the loop, which re-speaks the item
   }
 
   // ---- text extraction ----
@@ -189,21 +189,17 @@ class ReadAloud {
 
   #waitForResume() {
     return new Promise((resolve) => {
-      this.#resumeWaiter = (reason) => {
+      this.#resumeWaiter = () => {
         this.#resumeWaiter = null;
-        resolve(reason);
+        resolve();
       };
     });
   }
 
+  // Jump somewhere new (only reachable while playing, not paused)
   #interrupt() {
     speechSynthesis.cancel();
     this.#cancelCurrent?.("skipped");
-    if (this.muted) {
-      this.muted = false;
-      this.#renderButton();
-      this.#resumeWaiter?.("skip");
-    }
   }
 
   // ---- DOM state ----
@@ -214,6 +210,13 @@ class ReadAloud {
 
   #unhighlight(el) {
     el.classList.remove(ReadAloud.ACTIVE_CLASS);
+  }
+
+  #clearHighlights() {
+    this.#setHover(null);
+    this.root
+      .querySelectorAll("." + ReadAloud.ACTIVE_CLASS)
+      .forEach((el) => el.classList.remove(ReadAloud.ACTIVE_CLASS));
   }
 
   #setHover(el) {
@@ -251,14 +254,14 @@ class ReadAloud {
 
   #attachListeners() {
     this.root.addEventListener("mouseover", (e) => {
-      if (!this.#running) return;
+      if (!this.#running || this.muted) return; // no hover while paused
       this.#setHover(this.#getTarget(e.target));
     });
 
     this.root.addEventListener("mouseleave", () => this.#setHover(null));
 
     this.root.addEventListener("click", (e) => {
-      if (!this.#running) return;
+      if (!this.#running || this.muted) return; // paused: only the button can resume
 
       const target = this.#getTarget(e.target);
       if (!target) return;
